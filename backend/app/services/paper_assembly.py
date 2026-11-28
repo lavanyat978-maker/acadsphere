@@ -91,6 +91,7 @@ def assemble(
     difficulty_distribution: dict[str, float],
     bloom_distribution: dict[str, float],
     topic_names: dict[str, str],
+    strict: bool = True,
 ) -> dict[str, Any] | None:
     slots = build_slots(pattern)
     total_slots = len(slots)
@@ -166,7 +167,36 @@ def assemble(
         return False
 
     if not search(0):
-        return None
+        if strict:
+            return None
+        # Best effort: fill each slot with the highest-scoring unused question of
+        # the right marks, ignoring the topic/difficulty/Bloom balance targets.
+        chosen.clear()
+        used_ids.clear()
+        used_text.clear()
+        topic_assigned.clear()
+        difficulty_assigned.clear()
+        bloom_assigned.clear()
+        for slot in slots:
+            topic_need, difficulty_need, bloom_need = needs()
+            ranked = sorted(
+                (
+                    c
+                    for c in by_marks.get(slot["marks"], [])
+                    if c["id"] not in used_ids and _text_key(c) not in used_text
+                ),
+                key=lambda c: _candidate_score(c, slot, topic_need, difficulty_need, bloom_need),
+                reverse=True,
+            )
+            if not ranked:
+                return None
+            pick = ranked[0]
+            chosen.append(pick)
+            used_ids.add(pick["id"])
+            used_text.add(_text_key(pick))
+            topic_assigned[pick["topic_name"]] += 1
+            difficulty_assigned[pick["difficulty"]] += 1
+            bloom_assigned[pick["bloom_level"]] += 1
 
     chosen.sort(key=lambda candidate: (-int(candidate["marks"]), candidate["topic_name"]))
     sections = build_sections(chosen)
@@ -198,7 +228,7 @@ def build_sections(chosen: list[dict]) -> list[dict]:
             {
                 "label": label,
                 "instructions": (
-                    f"Answer all {len(items)} question(s). Each question carries {marks} mark(s)."
+                    f"Answer ALL the questions ({len(items)} x {marks} = {len(items) * marks} Marks)."
                 ),
                 "marks_per_question": marks,
                 "question_ids": [item["id"] for item in items],

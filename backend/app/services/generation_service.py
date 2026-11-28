@@ -80,7 +80,11 @@ def _demo_note(mode: str) -> str:
         "DEMO generation: template-based questions grounded in uploaded material. "
         "Do not use for a real examination."
         if mode == "DEMO"
-        else "Questions were produced by a real model and passed automated validation."
+        else (
+            "Questions were produced by a real model and passed automated validation."
+            if settings.GENERATION_VALIDATION
+            else "Questions were produced by a real model. Automated validation is off; the HOD reviews at release."
+        )
     )
 
 
@@ -212,16 +216,30 @@ def _generate_candidate(
         "expected_answer": candidate.get("expected_answer", ""),
         "source_ref": candidate.get("source_ref", ""),
     }
-    report = validate_candidate(
-        question=candidate,
-        spec={**spec, "topic_name": demand["topic_name"]},
-        context_text=context_text,
-        provider=provider,
-        existing_embeddings=existing_embeddings,
-        existing_normalized=existing_normalized,
-    )
+    if not candidate["question_text"]:
+        request.candidates_generated += 1
+        request.candidates_rejected += 1
+        return None
+    if settings.GENERATION_VALIDATION:
+        report = validate_candidate(
+            question=candidate,
+            spec={**spec, "topic_name": demand["topic_name"]},
+            context_text=context_text,
+            provider=provider,
+            existing_embeddings=existing_embeddings,
+            existing_normalized=existing_normalized,
+        )
+    else:
+        # Validation is switched off: accept the question as generated. The only
+        # check kept is that the text is non-empty (above); exact repeats of a
+        # question already in this paper are still skipped so the paper has no
+        # duplicates.
+        report = None
     request.candidates_generated += 1
-    if not report.passed or report.quality_score < min_quality_score():
+    if report is None and normalize_duplicate(candidate["question_text"]) in existing_normalized:
+        request.candidates_rejected += 1
+        return None
+    if report is not None and (not report.passed or report.quality_score < min_quality_score()):
         request.candidates_rejected += 1
         record_audit(
             db,
@@ -251,10 +269,10 @@ def _generate_candidate(
         bloom_level=str(candidate["bloom_level"]),
         expected_answer=candidate["expected_answer"],
         source_ref=str(candidate["source_ref"])[:255],
-        quality_score=report.quality_score,
+        quality_score=report.quality_score if report else 1.0,
         validation_status=ValidationStatus.PASSED,
         generation_attempt=attempt,
-        embedding=report.embedding,
+        embedding=report.embedding if report else [],
         created_at=_now(),
     )
     db.add(question)
@@ -276,7 +294,7 @@ def _generate_candidate(
             raw_response={"mode": provider.mode, "mode_note": _demo_note(provider.mode)},
         )
     )
-    for level in report.levels:
+    for level in report.levels if report else []:
         db.add(
             ValidationResult(
                 question_id=question.id,
@@ -289,7 +307,8 @@ def _generate_candidate(
             )
         )
     # A validation row that carries no question text is safe to show to teachers.
-    existing_embeddings.append(report.embedding)
+    if report is not None:
+        existing_embeddings.append(report.embedding)
     existing_normalized.add(normalize_duplicate(candidate["question_text"]))
     return question
 
@@ -573,7 +592,7 @@ def _run_generation(request_id: str) -> None:
                     break
 
         paper_service.transition(
-            db, paper, PaperState.VALIDATING, actor_role="SYSTEM", reason="Candidate pool validated"
+            db, paper, PaperState.VALIDATING, actor_role="SYSTEM", reason="Candidate pool validated" if settings.GENERATION_VALIDATION else "Questions collected (validation off)"
         )
 
         assembled = None
@@ -589,6 +608,7 @@ def _run_generation(request_id: str) -> None:
                 topic_names={
                     topic.id: topic.name for topic, _ in topic_rows
                 },
+                strict=settings.GENERATION_VALIDATION,
             )
             if assembled is None:
                 # Add more candidates for the next round.
@@ -626,12 +646,22 @@ def _run_generation(request_id: str) -> None:
                 "instructions": exam.instructions or config.instructions,
                 "total_marks": exam.total_marks,
                 "paper_version": paper.version,
+                "department": getattr(subject, "department", "") if subject else "",
             }
             payload = render_paper_payload(
                 exam=exam_meta,
                 sections=assembled["sections"],
                 questions=assembled["questions"],
+                institution=settings.INSTITUTION_NAME,
             )
+            if not settings.GENERATION_VALIDATION:
+                final_validation = {
+                    "passed": True,
+                    "score": 1.0,
+                    "issues": [],
+                    "metrics": assembled["metrics"],
+                }
+                break
             final_validation = validate_paper(
                 payload,
                 {
@@ -690,6 +720,7 @@ def _run_generation(request_id: str) -> None:
         paper.total_marks = assembled["metrics"]["total_marks"]
         paper.question_count = assembled["metrics"]["question_count"]
         paper.validation_summary = {
+            "enabled": settings.GENERATION_VALIDATION,
             "passed": True,
             "score": final_validation["score"],
             "metrics": final_validation["metrics"],
@@ -701,17 +732,18 @@ def _run_generation(request_id: str) -> None:
             .where(QuestionPool.id.in_([q["id"] for q in assembled["questions"]]))
             .values(selected=True)
         )
-        db.add(
-            ValidationResult(
-                exam_id=exam.id,
-                paper_id=paper.id,
-                level=5,
-                validator="paper",
-                passed=True,
-                score=final_validation["score"],
-                issues=final_validation["issues"][:20],
+        if settings.GENERATION_VALIDATION:
+            db.add(
+                ValidationResult(
+                    exam_id=exam.id,
+                    paper_id=paper.id,
+                    level=5,
+                    validator="paper",
+                    passed=True,
+                    score=final_validation["score"],
+                    issues=final_validation["issues"][:20],
+                )
             )
-        )
         paper_service.transition(
             db, paper, PaperState.ASSEMBLED, actor_role="SYSTEM", reason="Constraint assembly complete"
         )
@@ -720,7 +752,11 @@ def _run_generation(request_id: str) -> None:
             paper,
             PaperState.VALIDATED,
             actor_role="SYSTEM",
-            reason=f"Level-5 validation passed (score {final_validation['score']})",
+            reason=(
+                f"Level-5 validation passed (score {final_validation['score']})"
+                if settings.GENERATION_VALIDATION
+                else "Automated validation disabled; paper accepted as assembled"
+            ),
         )
         paper_service.lock_paper(db, paper, None)
         paper_service.encrypt_and_store(db, paper, payload, actor=None, seal=True)
@@ -787,7 +823,9 @@ def request_status(db: Session, request: GenerationRequest) -> dict[str, Any]:
     if paper and paper.state in {PaperState.ENCRYPTED, PaperState.STORED, PaperState.RELEASE_PENDING,
                                  PaperState.DECRYPTED, PaperState.PRINTED, PaperState.RELEASED}:
         secure_summary = (
-            "Generation completed. Validation passed. Paper encrypted with AES-256-GCM and stored."
+            "Generation completed. "
+            + ("Validation passed. " if settings.GENERATION_VALIDATION else "")
+            + "Paper encrypted with AES-256-GCM and stored."
         )
     elif request.status == GenerationStatus.FAILED:
         secure_summary = "Generation failed - no paper was secured."

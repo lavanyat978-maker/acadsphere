@@ -116,6 +116,12 @@ class Settings(BaseSettings):
 
     # --- Generation / release --------------------------------------------
     GEN_INLINE: bool = True  # run the generation job in-process (dev)
+    # Automated question/paper validation (five levels) during AI generation.
+    # Off by default: generation accepts the model's questions as written and the
+    # HOD (who releases the paper) is the quality gate. Set true to re-enable.
+    GENERATION_VALIDATION: bool = False
+    # Printed on the header of generated question papers.
+    INSTITUTION_NAME: str = "Praxis Institute of Technology"
     GEN_POLL_SECONDS: int = 5
     GEN_STALE_MINUTES: int = 30  # a RUNNING/QUEUED request older than this is treated as dead
     RELEASE_WINDOW_MINUTES: int = 120

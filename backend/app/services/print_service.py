@@ -47,7 +47,23 @@ def _fmt_date(value: str) -> str:
         return value
 
 
-def render_paper_pdf(payload: dict[str, Any]) -> bytes:
+def _question_table(rows: list[list[Any]], page_width: float) -> Table:
+    return Table(
+        rows,
+        colWidths=[10 * mm, page_width - 10 * mm - 16 * mm, 16 * mm],
+        style=TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+            ]
+        ),
+    )
+
+
+def render_paper_pdf(payload: dict[str, Any], label: str = "") -> bytes:
     buffer = io.BytesIO()
     exam = payload.get("exam", {})
     doc = SimpleDocTemplate(
@@ -88,105 +104,153 @@ def render_paper_pdf(payload: dict[str, Any]) -> bytes:
         "small": ParagraphStyle("small", parent=base["Normal"], fontSize=8.4, leading=11),
     }
 
-    story: list[Any] = []
-    story.append(Paragraph(_safe(payload.get("institution", "")), styles["institution"]))
-    story.append(
-        Paragraph(
-            _safe("CONFIDENTIAL - CONTROLLED EXAMINATION COPY"),
-            ParagraphStyle(
-                "conf", parent=styles["meta"], textColor=colors.HexColor("#9b1c1c"),
-                fontName="Helvetica-Bold", fontSize=8.5, spaceBefore=2,
-            ),
-        )
+    black = colors.black
+    styles["college"] = ParagraphStyle(
+        "college", parent=base["Title"], fontName="Times-Bold", fontSize=17, leading=21,
+        alignment=TA_CENTER, textColor=black, spaceAfter=0,
     )
-    story.append(Spacer(1, 6))
-    story.append(
-        HRFlowable(width="100%", thickness=1.1, color=colors.HexColor("#1b2a41"), spaceAfter=8)
+    styles["dept"] = ParagraphStyle(
+        "dept", parent=base["Normal"], fontName="Times-Bold", fontSize=12, leading=15,
+        alignment=TA_CENTER, textColor=black,
+    )
+    styles["examline"] = ParagraphStyle(
+        "examline", parent=base["Normal"], fontName="Times-Bold", fontSize=11.5, leading=15,
+        alignment=TA_CENTER, textColor=black,
+    )
+    styles["cell"] = ParagraphStyle(
+        "cell", parent=base["Normal"], fontName="Times-Roman", fontSize=10.5, leading=14, textColor=black,
+    )
+    styles["sec_title"] = ParagraphStyle(
+        "sec_title", parent=base["Normal"], fontName="Times-Bold", fontSize=12, leading=16,
+        alignment=TA_CENTER, textColor=black, spaceBefore=10,
+    )
+    styles["sec_sub"] = ParagraphStyle(
+        "sec_sub", parent=base["Normal"], fontName="Times-Italic", fontSize=10.5, leading=14,
+        alignment=TA_CENTER, textColor=black, spaceAfter=4,
+    )
+    styles["q"] = ParagraphStyle(
+        "q", parent=base["Normal"], fontName="Times-Roman", fontSize=11.5, leading=16, alignment=TA_JUSTIFY,
+        textColor=black,
+    )
+    styles["q_mark"] = ParagraphStyle(
+        "q_mark", parent=base["Normal"], fontName="Times-Roman", fontSize=11, leading=16, alignment=TA_RIGHT,
+        textColor=black,
+    )
+    styles["gen_instr"] = ParagraphStyle(
+        "gen_instr", parent=base["Normal"], fontName="Times-Roman", fontSize=10.5, leading=14, textColor=black,
     )
 
-    meta_rows = [
-        ["Examination", _safe(exam.get("exam_type", ""))],
-        ["Subject", _safe(f"{exam.get('subject', '')} ({exam.get('subject_code', '')})")],
-        ["Date & time", _safe(_fmt_date(exam.get("exam_date", "")))],
-        ["Duration", _safe(f"{exam.get('duration_minutes', '')} minutes")],
-        ["Maximum marks", _safe(str(exam.get("total_marks", "")))],
-        ["Venue", _safe(exam.get("venue", ""))],
-        ["Paper version", _safe(f"v{exam.get('paper_version', 1)}")],
-    ]
-    table = Table(meta_rows, colWidths=[38 * mm, 120 * mm])
-    table.setStyle(
+    def _duration(minutes: Any) -> str:
+        try:
+            total = int(minutes)
+        except (TypeError, ValueError):
+            return str(minutes or "")
+        hours, rest = divmod(total, 60)
+        if rest == 0:
+            return f"{hours} Hour{'s' if hours != 1 else ''}"
+        if hours == 0:
+            return f"{rest} Minutes"
+        return f"{hours} Hour{'s' if hours != 1 else ''} {rest} Minutes"
+
+    def _date_only(value: str) -> str:
+        try:
+            return datetime.fromisoformat(str(value).replace("Z", "+00:00")).strftime("%d-%m-%Y")
+        except Exception:  # noqa: BLE001
+            return str(value or "")
+
+    page_width = A4[0] - 38 * mm
+    story: list[Any] = []
+
+    # --- Letterhead -----------------------------------------------------
+    story.append(Paragraph(_safe((payload.get("institution") or "").upper()), styles["college"]))
+    department = exam.get("department") or ""
+    if department:
+        story.append(Paragraph(_safe(f"Department of {department}"), styles["dept"]))
+    story.append(Spacer(1, 4))
+    story.append(HRFlowable(width="100%", thickness=1.4, color=black, spaceAfter=1))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=black, spaceAfter=6))
+    story.append(Paragraph(_safe((exam.get("exam_type") or "Examination").upper()), styles["examline"]))
+    story.append(Spacer(1, 6))
+
+    # --- Paper details box ---------------------------------------------
+    def cell(label_text: str, value: str) -> Paragraph:
+        return Paragraph(f"<b>{_safe(label_text)}</b> : {_safe(value)}", styles["cell"])
+
+    subject_name = exam.get("subject", "")
+    code = exam.get("subject_code", "")
+    details = Table(
+        [
+            [cell("Course Code", code), cell("Date", _date_only(exam.get("exam_date", "")))],
+            [cell("Course Title", subject_name), cell("Time", _duration(exam.get("duration_minutes", "")))],
+            [cell("Register No.", "_______________________"), cell("Max. Marks", str(exam.get("total_marks", "")))],
+        ],
+        colWidths=[page_width * 0.58, page_width * 0.42],
+    )
+    details.setStyle(
         TableStyle(
             [
-                ("FONT", (0, 0), (0, -1), "Helvetica-Bold", 9),
-                ("FONT", (1, 0), (1, -1), "Helvetica", 9),
-                ("TEXTCOLOR", (0, 0), (0, -1), colors.HexColor("#1b2a41")),
-                ("TEXTCOLOR", (1, 0), (1, -1), colors.HexColor("#374151")),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-                ("TOPPADDING", (0, 0), (-1, -1), 3),
-                ("LINEBELOW", (0, 0), (-1, -2), 0.25, colors.HexColor("#e2e8f0")),
+                ("BOX", (0, 0), (-1, -1), 0.9, black),
+                ("INNERGRID", (0, 0), (-1, -1), 0.4, black),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
             ]
         )
     )
-    story.append(table)
+    story.append(details)
     story.append(Spacer(1, 8))
 
-    instructions = exam.get("instructions") or "Answer all questions. Write legibly in the answer booklet."
-    story.append(Paragraph("<b>Instructions to candidates</b>", styles["instruction"]))
-    for line in instructions.split("\n"):
-        if line.strip():
-            story.append(Paragraph(_safe(f"- {line.strip().lstrip('-').strip()}"), styles["instruction"]))
-    story.append(
-        Paragraph(
-            _safe(
-                "Mobile phones and smart devices are not permitted. This paper is confidential and "
-                "must be collected back after the examination."
-            ),
-            styles["instruction"],
-        )
-    )
+    # --- General instructions -------------------------------------------
+    story.append(Paragraph("<b><u>Instructions to candidates:</u></b>", styles["gen_instr"]))
+    instruction_lines = [
+        line.strip().lstrip("-").strip()
+        for line in (exam.get("instructions") or "").split("\n")
+        if line.strip()
+    ] or ["Answer all questions."]
+    instruction_lines += [
+        "Write your Register Number in the space provided and on the answer booklet.",
+        "Figures to the right indicate full marks. Use of mobile phones is not permitted.",
+    ]
+    for number, line in enumerate(instruction_lines, start=1):
+        story.append(Paragraph(_safe(f"{number}. {line}"), styles["gen_instr"]))
+    story.append(Spacer(1, 4))
 
+    # --- Sections and questions -----------------------------------------
     counter = 0
     for section in payload.get("sections", []):
-        block: list[Any] = []
-        block.append(Paragraph(_safe(section.get("label", "")), styles["section"]))
-        block.append(Paragraph(_safe(section.get("instructions", "")), styles["instruction"]))
-        block.append(Spacer(1, 3))
-        for question in section.get("questions", []):
+        questions = section.get("questions", [])
+        per = section.get("marks_per_question", 0)
+        count = len(questions)
+        title = str(section.get("label", "")).upper().replace("SECTION ", "SECTION - ")
+        header: list[Any] = [
+            HRFlowable(width="100%", thickness=0.6, color=black, spaceBefore=4, spaceAfter=0),
+            Paragraph(_safe(title), styles["sec_title"]),
+            Paragraph(
+                _safe(f"Answer ALL the questions  ({count} x {per} = {count * int(per or 0)} Marks)"),
+                styles["sec_sub"],
+            ),
+        ]
+        rows = []
+        for question in questions:
             counter += 1
-            block.append(
-                Table(
-                    [
-                        [
-                            Paragraph(_safe(f"{question.get('number', counter)}. {question.get('question_text', '')}"), styles["question"]),
-                            Paragraph(_safe(f"[{question.get('marks', 0)}]"), styles["mark"]),
-                        ]
-                    ],
-                    colWidths=[140 * mm, 18 * mm],
-                    style=TableStyle(
-                        [
-                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                            ("TOPPADDING", (0, 0), (-1, -1), 3),
-                            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                        ]
-                    ),
-                )
+            rows.append(
+                [
+                    Paragraph(_safe(f"{question.get('number', counter)}."), styles["q"]),
+                    Paragraph(_safe(question.get("question_text", "")), styles["q"]),
+                    Paragraph(_safe(f"[{question.get('marks', 0)}]"), styles["q_mark"]),
+                ]
             )
-        story.append(KeepTogether(block[:3]))
-        for flowable in block[3:]:
-            story.append(flowable)
-        story.append(Spacer(1, 4))
+        story.append(KeepTogether(header + ([_question_table(rows, page_width)] if len(rows) <= 2 else [])))
+        if len(rows) > 2:
+            story.append(_question_table(rows, page_width))
+        story.append(Spacer(1, 6))
 
     story.append(Spacer(1, 6))
-    story.append(HRFlowable(width="100%", thickness=0.7, color=colors.HexColor("#94a3b8")))
     story.append(
         Paragraph(
-            _safe(
-                f"END OF QUESTION PAPER - {payload.get('question_count', counter)} questions, "
-                f"{payload.get('total_marks', exam.get('total_marks', ''))} marks."
-            ),
-            styles["meta"],
+            _safe("*** END OF QUESTION PAPER ***"),
+            ParagraphStyle("end", parent=styles["examline"], fontSize=10.5),
         )
     )
 
@@ -217,7 +281,9 @@ def render_paper_pdf(payload: dict[str, Any]) -> bytes:
         canvas.saveState()
         canvas.setFont("Helvetica", 7.5)
         canvas.setFillColor(colors.HexColor("#94a3b8"))
-        canvas.drawString(20 * mm, 10 * mm, "Praxis Secure Assessment Platform - controlled copy")
+        canvas.drawString(
+            20 * mm, 10 * mm, f"Praxis - {label}" if label else "Praxis Secure Assessment Platform - controlled copy"
+        )
         canvas.drawRightString(190 * mm, 10 * mm, f"Page {doc_obj.page}")
         canvas.restoreState()
 
