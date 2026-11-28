@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.ai.embedder import cosine, get_embedder
+from app.ai.embedder import EmbeddingError, cosine, get_embedder
 from app.core.errors import AppError
 from app.models.tables import DocumentChunk, Subject, SyllabusDocument
 from app.storage.backend import get_storage, syllabus_key
@@ -133,7 +133,10 @@ def ingest_document(
     if not chunks:
         raise DocumentError("The document produced no usable text chunks.")
     embedder = get_embedder()
-    vectors = embedder.embed(chunks)
+    try:
+        vectors = embedder.embed(chunks)
+    except EmbeddingError as exc:
+        raise DocumentError(f"The document could not be indexed. {exc}.") from exc
     for index, (content, vector) in enumerate(zip(chunks, vectors)):
         db.add(
             DocumentChunk(

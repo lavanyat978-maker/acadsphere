@@ -932,7 +932,7 @@ def printable_pdf(db: Session, hod: User, paper_id: str, token: str, ip: str) ->
     if encrypted.content_type == paper_service.PDF_CONTENT_TYPE:
         pdf_bytes = stamp_uploaded_pdf(body, label)
     else:
-        pdf_bytes = render_paper_pdf(json.loads(body))
+        pdf_bytes = render_paper_pdf(json.loads(body), label)
     del body
     release.print_count += 1
     release.printed_at = _now()

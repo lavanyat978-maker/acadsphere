@@ -212,6 +212,8 @@ The important ones:
 | `STORAGE_BACKEND` | `local` | `s3` for S3-compatible object storage |
 | `TRUSTED_PROXY_COUNT` | `0` | Proxies in front of the API that append to `X-Forwarded-For` (1 behind the bundled nginx) |
 | `MAX_PAPER_UPLOAD_MB` | `15` | Size limit for uploaded exam papers |
+| `GENERATION_VALIDATION` | `false` | `true` re-enables the five-level automated validation during AI paper generation |
+| `INSTITUTION_NAME` | `Praxis Institute of Technology` | College name printed on the paper header |
 | `RATE_LIMIT_GENERAL` / `RATE_LIMIT_GENERATION` / `RATE_LIMIT_UPLOAD` | `240` / `10` / `30` | Requests per minute per client: whole API / AI generation / syllabus uploads |
 | `GEN_STALE_MINUTES` | `30` | A generation request silent for this long is abandoned so the exam can be retried |
 | `RELEASE_WINDOW_MINUTES` | `120` | How long a release stays valid after the exam starts |

@@ -8,13 +8,17 @@ always reported by /api/ai/status so the mode is never ambiguous.
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
+import time
 from abc import ABC, abstractmethod
 
 import httpx
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_+\-.]*")
 STOPWORDS = {
@@ -71,23 +75,49 @@ class OpenAIEmbedder(EmbeddingProvider):
             raise EmbeddingError("LLM_API_KEY is required for OpenAI embeddings")
         self.base_url = settings.LLM_BASE_URL.rstrip("/")
 
+    # Providers cap inputs per call (Gemini's OpenAI-compatible endpoint: 100).
+    # A syllabus of a few hundred KB yields hundreds of chunks, so embed in batches.
+    BATCH_SIZE = 50
+
     def embed(self, texts: list[str]) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), self.BATCH_SIZE):
+            vectors.extend(self._embed_batch(texts[start : start + self.BATCH_SIZE]))
+        return vectors
+
+    def _embed_batch(self, texts: list[str]) -> list[list[float]]:
         payload: dict = {"model": self.model, "input": texts}
         if settings.EMBEDDING_API_DIMENSIONS:
             payload["dimensions"] = settings.EMBEDDING_API_DIMENSIONS
-        try:
-            with httpx.Client(timeout=45) as client:
-                response = client.post(
-                    f"{self.base_url}/embeddings",
-                    headers={"Authorization": f"Bearer {settings.LLM_API_KEY}"},
-                    json=payload,
-                )
+        last_error = "unknown error"
+        for attempt in range(3):
+            try:
+                with httpx.Client(timeout=45) as client:
+                    response = client.post(
+                        f"{self.base_url}/embeddings",
+                        headers={"Authorization": f"Bearer {settings.LLM_API_KEY}"},
+                        json=payload,
+                    )
+                if response.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                    last_error = f"HTTP {response.status_code}"
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
                 response.raise_for_status()
                 data = response.json()["data"]
-        except Exception as exc:  # noqa: BLE001
-            raise EmbeddingError("Embedding provider request failed") from exc
-        ordered = sorted(data, key=lambda item: item.get("index", 0))
-        return [item["embedding"] for item in ordered]
+                ordered = sorted(data, key=lambda item: item.get("index", 0))
+                return [item["embedding"] for item in ordered]
+            except httpx.TimeoutException as exc:
+                last_error = type(exc).__name__
+                if attempt == 2:
+                    break
+            except httpx.HTTPStatusError as exc:
+                last_error = f"HTTP {exc.response.status_code}"
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_error = type(exc).__name__
+                break
+        logger.error("embedding request failed: %s", last_error)
+        raise EmbeddingError(f"Embedding provider request failed ({last_error})")
 
 
 _provider: EmbeddingProvider | None = None
