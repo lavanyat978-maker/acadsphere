@@ -87,6 +87,17 @@ class Settings(BaseSettings):
     EMBEDDING_API_DIMENSIONS: int = Field(default=0, ge=0)
     AI_MAX_RETRIES: int = 3
     AI_TEMPERATURE: float = 0.4
+    # Free-tier switch (e.g. a free Gemini API key). Paces every AI call, waits out
+    # per-minute 429s, stops early on a used-up daily quota and asks the model for
+    # fewer spare questions. Set AI_FREE_TIER=true; the knobs below override it.
+    AI_FREE_TIER: bool = False
+    # Minimum seconds between chat calls / embedding calls. 0 = automatic
+    # (7s and 0.7s on the free tier, no pacing otherwise).
+    AI_MIN_INTERVAL_SECONDS: float = Field(default=0.0, ge=0)
+    EMBEDDING_MIN_INTERVAL_SECONDS: float = Field(default=0.0, ge=0)
+    # Spare candidate questions generated beyond the slots. -1 = automatic
+    # (a third of the slots normally, none on the free tier).
+    GEN_EXTRA_CANDIDATES: int = Field(default=-1, ge=-1)
 
     # --- Storage ----------------------------------------------------------
     STORAGE_BACKEND: Literal["local", "s3"] = "local"
@@ -177,6 +188,29 @@ class Settings(BaseSettings):
         if self.LLM_PROVIDER == "auto":
             return "openai" if self.LLM_API_KEY else "mock"
         return self.LLM_PROVIDER
+
+    @property
+    def ai_min_interval(self) -> float:
+        if self.AI_MIN_INTERVAL_SECONDS:
+            return self.AI_MIN_INTERVAL_SECONDS
+        return 7.0 if self.AI_FREE_TIER else 0.0
+
+    @property
+    def embedding_min_interval(self) -> float:
+        if self.EMBEDDING_MIN_INTERVAL_SECONDS:
+            return self.EMBEDDING_MIN_INTERVAL_SECONDS
+        return 0.7 if self.AI_FREE_TIER else 0.0
+
+    @property
+    def embedding_batch_size(self) -> int:
+        # Gemini's OpenAI-compatible endpoint takes up to 100 inputs per call;
+        # fewer calls matter on the free tier's per-minute and per-day request caps.
+        return 100 if self.AI_FREE_TIER else 50
+
+    def extra_candidates(self, total_slots: int) -> int:
+        if self.GEN_EXTRA_CANDIDATES >= 0:
+            return self.GEN_EXTRA_CANDIDATES
+        return 0 if self.AI_FREE_TIER else max(2, total_slots // 3)
 
     @property
     def effective_embedding_provider(self) -> str:

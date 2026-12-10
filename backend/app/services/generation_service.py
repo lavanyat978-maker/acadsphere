@@ -565,7 +565,7 @@ def _run_generation(request_id: str) -> None:
             generated += 1
 
         # Extra candidates give the assembler room to satisfy distributions.
-        extra_needed = max(2, total_slots // 3)
+        extra_needed = settings.extra_candidates(total_slots)
         extras: list[dict[str, Any]] = []
         for index in range(extra_needed):
             base = demand[index % len(demand)]

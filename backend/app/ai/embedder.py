@@ -16,6 +16,7 @@ from abc import ABC, abstractmethod
 
 import httpx
 
+from app.ai.pacing import embedding_throttle, is_daily_quota, retry_delay_seconds
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -80,9 +81,10 @@ class OpenAIEmbedder(EmbeddingProvider):
     BATCH_SIZE = 50
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        size = max(1, settings.embedding_batch_size)
         vectors: list[list[float]] = []
-        for start in range(0, len(texts), self.BATCH_SIZE):
-            vectors.extend(self._embed_batch(texts[start : start + self.BATCH_SIZE]))
+        for start in range(0, len(texts), size):
+            vectors.extend(self._embed_batch(texts[start : start + size]))
         return vectors
 
     def _embed_batch(self, texts: list[str]) -> list[list[float]]:
@@ -90,7 +92,9 @@ class OpenAIEmbedder(EmbeddingProvider):
         if settings.EMBEDDING_API_DIMENSIONS:
             payload["dimensions"] = settings.EMBEDDING_API_DIMENSIONS
         last_error = "unknown error"
-        for attempt in range(3):
+        attempts = 4 if settings.AI_FREE_TIER else 3
+        for attempt in range(attempts):
+            embedding_throttle.wait(settings.embedding_min_interval)
             try:
                 with httpx.Client(timeout=45) as client:
                     response = client.post(
@@ -98,17 +102,25 @@ class OpenAIEmbedder(EmbeddingProvider):
                         headers={"Authorization": f"Bearer {settings.LLM_API_KEY}"},
                         json=payload,
                     )
-                if response.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                if response.status_code == 429 and is_daily_quota(response.text):
+                    raise EmbeddingError(
+                        "The AI provider's daily free embedding quota is used up. "
+                        "It resets at midnight Pacific time."
+                    )
+                if response.status_code in (429, 500, 502, 503, 504) and attempt < attempts - 1:
                     last_error = f"HTTP {response.status_code}"
-                    time.sleep(1.5 * (attempt + 1))
+                    asked = retry_delay_seconds(response.text, response.headers.get("Retry-After", ""))
+                    time.sleep(asked if asked is not None else 1.5 * (attempt + 1))
                     continue
                 response.raise_for_status()
                 data = response.json()["data"]
                 ordered = sorted(data, key=lambda item: item.get("index", 0))
                 return [item["embedding"] for item in ordered]
+            except EmbeddingError:
+                raise
             except httpx.TimeoutException as exc:
                 last_error = type(exc).__name__
-                if attempt == 2:
+                if attempt == attempts - 1:
                     break
             except httpx.HTTPStatusError as exc:
                 last_error = f"HTTP {exc.response.status_code}"

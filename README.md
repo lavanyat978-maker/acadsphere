@@ -212,6 +212,10 @@ The important ones:
 | `STORAGE_BACKEND` | `local` | `s3` for S3-compatible object storage |
 | `TRUSTED_PROXY_COUNT` | `0` | Proxies in front of the API that append to `X-Forwarded-For` (1 behind the bundled nginx) |
 | `MAX_PAPER_UPLOAD_MB` | `15` | Size limit for uploaded exam papers |
+| `AI_FREE_TIER` | `false` | Set `true` for a free Gemini key: paces AI calls, waits out per-minute 429s, stops early on a used-up daily quota, makes no spare questions |
+| `AI_MIN_INTERVAL_SECONDS` | `0` (auto) | Minimum seconds between chat calls; auto is 7 on the free tier |
+| `EMBEDDING_MIN_INTERVAL_SECONDS` | `0` (auto) | Minimum seconds between embedding calls; auto is 0.7 on the free tier |
+| `GEN_EXTRA_CANDIDATES` | `-1` (auto) | Spare questions generated per paper; auto is a third of the slots, 0 on the free tier |
 | `GENERATION_VALIDATION` | `false` | `true` re-enables the five-level automated validation during AI paper generation |
 | `INSTITUTION_NAME` | `Praxis Institute of Technology` | College name printed on the paper header |
 | `RATE_LIMIT_GENERAL` / `RATE_LIMIT_GENERATION` / `RATE_LIMIT_UPLOAD` | `240` / `10` / `30` | Requests per minute per client: whole API / AI generation / syllabus uploads |
