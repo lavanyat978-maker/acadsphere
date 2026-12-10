@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from app.ai.pacing import chat_throttle, is_daily_quota, retry_delay_seconds
 from app.core.config import settings
 from app.core.errors import AppError
 
@@ -122,6 +123,8 @@ class OpenAIProvider(LLMProvider):
     mode = "REAL_AI"
     # Seconds to wait before each retry of a timed-out, rate-limited or failing call.
     RETRY_DELAYS = (3, 9, 20)
+    # Free tiers reset per-minute limits after about a minute.
+    FREE_TIER_RETRY_DELAYS = (20, 40, 60)
 
     def __init__(self) -> None:
         if not settings.LLM_API_KEY:
@@ -143,8 +146,10 @@ class OpenAIProvider(LLMProvider):
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         last_error = "no response"
-        for attempt, delay in enumerate((*self.RETRY_DELAYS, None)):
+        delays = self.FREE_TIER_RETRY_DELAYS if settings.AI_FREE_TIER else self.RETRY_DELAYS
+        for attempt, delay in enumerate((*delays, None)):
             wait = delay
+            chat_throttle.wait(settings.ai_min_interval)
             try:
                 with httpx.Client(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
                     response = client.post(
@@ -163,9 +168,15 @@ class OpenAIProvider(LLMProvider):
                 status = response.status_code
                 if status == 429 or status >= 500:
                     last_error = f"HTTP {status}" + (" (rate limited)" if status == 429 else "")
-                    retry_after = response.headers.get("Retry-After", "")
-                    if retry_after.isdigit() and delay is not None:
-                        wait = min(int(retry_after), 30)
+                    if status == 429 and is_daily_quota(response.text):
+                        raise LLMError(
+                            "The AI provider's daily free quota is used up. It resets at midnight "
+                            "Pacific time; try again later or use a key with a higher limit.",
+                            code="AI_DAILY_QUOTA",
+                        )
+                    asked = retry_delay_seconds(response.text, response.headers.get("Retry-After", ""))
+                    if asked is not None and delay is not None:
+                        wait = max(asked, 1.0)
                 elif status >= 400:
                     # A rejected request (bad key, unknown model) will not improve on retry.
                     raise LLMError(f"The AI provider rejected the request (HTTP {status}): {self._error_text(response)}")
